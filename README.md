@@ -10,6 +10,7 @@ Auto Move On Property is an Obsidian plugin that moves notes into folders based 
 - Checks note properties for matching property/value rules
 - Moves matching notes to the folder set in the rule
 - Supports single-value properties and YAML list properties
+- Tells you when a note can't move because the destination already has a note with that name
 
 ## Example
 
@@ -39,7 +40,13 @@ project-status:
 ---
 ```
 
-In either case, the note is moved to `Active Projects/`.
+Lists written on one line, such as `project-status: [active, waiting]`, work too.
+
+In each case, the note is moved to `Active Projects/`.
+
+## Sort existing notes
+
+Notes move when they are edited. To sort notes you already have, run **Sort existing notes** from the command palette. It checks the vault root and watched folders set in your settings, shows you which notes would move and where, and moves nothing until you confirm.
 
 ## Settings
 
