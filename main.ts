@@ -5,7 +5,9 @@ import {
 	Plugin,
 	PluginSettingTab,
 	Setting,
+	SettingDefinitionItem,
 	TFile,
+	TFolder,
 	normalizePath,
 	parseYaml,
 } from "obsidian";
@@ -178,13 +180,38 @@ class AutoMoveOnPropertyPlugin extends Plugin {
 
 	private isWatched(path: string): boolean {
 		const parent = path.split("/").slice(0, -1).join("/");
-		if (parent === "") {
-			return this.settings.watchRoot;
-		}
+		return parent === "" ? this.settings.watchRoot : this.getWatchedFolderPaths().includes(parent);
+	}
 
+	private getWatchedFolderPaths(): string[] {
 		return this.settings.watchedFolders
 			.split(",")
-			.some((folder) => folder.trim() !== "" && normalizePath(folder.trim()) === parent);
+			.filter((folder) => folder.trim() !== "")
+			.map((folder) => normalizePath(folder.trim()));
+	}
+
+	/** Notes directly inside the watched locations. Reads only those folders, never the whole vault. */
+	private getWatchedNotes(): TFile[] {
+		const folders = new Set<unknown>();
+		if (this.settings.watchRoot) {
+			folders.add(this.app.vault.getRoot());
+		}
+		for (const path of this.getWatchedFolderPaths()) {
+			folders.add(this.app.vault.getAbstractFileByPath(path));
+		}
+
+		const notes: TFile[] = [];
+		for (const folder of folders) {
+			if (!(folder instanceof TFolder)) {
+				continue;
+			}
+			for (const child of folder.children) {
+				if (child instanceof TFile && child.extension === "md") {
+					notes.push(child);
+				}
+			}
+		}
+		return notes;
 	}
 
 	private planMove(file: TFile, content: string, showDebug = true): PlannedMove | null {
@@ -261,11 +288,7 @@ class AutoMoveOnPropertyPlugin extends Plugin {
 		const blocked: PlannedMove[] = [];
 		const claimed = new Set<string>();
 
-		for (const file of this.app.vault.getMarkdownFiles()) {
-			if (!this.isWatched(file.path)) {
-				continue;
-			}
-
+		for (const file of this.getWatchedNotes()) {
 			const move = this.planMove(file, await this.app.vault.cachedRead(file), false);
 			if (!move) {
 				continue;
@@ -368,6 +391,44 @@ class SortPreviewModal extends Modal {
 	}
 }
 
+type ToggleKey = "watchRoot" | "showMoveToast" | "showDebugToast";
+
+const WATCH_ROOT = {
+	key: "watchRoot" as ToggleKey,
+	name: "Always watch vault root",
+	desc: "If enabled, notes in the vault root will always be watched.",
+};
+
+const WATCHED_FOLDERS = {
+	name: "Watched folders",
+	desc: "Comma-separated list of folders to watch (e.g. folder1,folder/folder2). Does not affect vault root.",
+	placeholder: "folder1,folder/folder2",
+};
+
+const NOTIFICATIONS = [
+	{
+		key: "showMoveToast" as ToggleKey,
+		name: "Show move notifications",
+		desc: "Display a toast notification when a file is moved",
+	},
+	{
+		key: "showDebugToast" as ToggleKey,
+		name: "Show debug notifications",
+		desc: "Display detailed debug toast notifications (for troubleshooting)",
+	},
+];
+
+function ruleMatchesFilter(rule: MoveRule | undefined, filter: string): boolean {
+	if (!rule) {
+		return false;
+	}
+
+	const term = filter.trim().toLowerCase();
+	const texts = [rule.property, rule.value, rule.folder];
+	// A new, still empty rule always shows, so adding one while filtering doesn't hide it.
+	return texts.every((text) => !text) || texts.some((text) => text.toLowerCase().includes(term));
+}
+
 class AutoMoveSettingTab extends PluginSettingTab {
 	plugin: AutoMoveOnPropertyPlugin;
 
@@ -376,58 +437,69 @@ class AutoMoveSettingTab extends PluginSettingTab {
 		this.plugin = plugin;
 	}
 
+	/** Settings screen for Obsidian 1.13 and later, which also makes the settings searchable. */
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		const toggle = ({ key, name, desc }: typeof WATCH_ROOT) => ({
+			name,
+			desc,
+			control: { type: "toggle" as const, key },
+		});
+
+		return [
+			toggle(WATCH_ROOT),
+			{
+				name: WATCHED_FOLDERS.name,
+				desc: WATCHED_FOLDERS.desc,
+				control: { type: "text", key: "watchedFolders", placeholder: WATCHED_FOLDERS.placeholder },
+			},
+			...NOTIFICATIONS.map(toggle),
+			{
+				type: "list",
+				heading: "Move Rules",
+				emptyState: "No rules yet. Add one to start moving notes.",
+				search: {
+					placeholder: "filter rules...",
+					match: (def, query) =>
+						ruleMatchesFilter(this.plugin.settings.rules[Number(def.id)], query),
+				},
+				addItem: {
+					name: "Add Rule",
+					action: () => {
+						void this.addRule().then(() => this.update());
+					},
+				},
+				onDelete: (index) => {
+					void this.deleteRule(index).then(() => this.update());
+				},
+				items: this.plugin.settings.rules.map((rule, index) => ({
+					id: String(index),
+					name: "Rule",
+					aliases: [rule.property, rule.value, rule.folder],
+					render: (setting: Setting) => this.addRuleFields(setting, rule),
+				})),
+			},
+		];
+	}
+
+	/** Settings screen for Obsidian versions before 1.13. Keep it in step with getSettingDefinitions(). */
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
 
+		this.addToggle(WATCH_ROOT);
 		new Setting(containerEl)
-			.setName("Always watch vault root")
-			.setDesc("If enabled, notes in the vault root will always be watched.")
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.plugin.settings.watchRoot)
-					.onChange(async (value: boolean) => {
-						this.plugin.settings.watchRoot = value;
-						await this.plugin.saveSettings();
-					})
-			);
-
-		new Setting(containerEl)
-			.setName("Watched folders")
-			.setDesc("Comma-separated list of folders to watch (e.g. folder1,folder/folder2). Does not affect vault root.")
+			.setName(WATCHED_FOLDERS.name)
+			.setDesc(WATCHED_FOLDERS.desc)
 			.addText((text) =>
 				text
-					.setPlaceholder("folder1,folder/folder2")
-					.setValue(this.plugin.settings.watchedFolders || "")
+					.setPlaceholder(WATCHED_FOLDERS.placeholder)
+					.setValue(this.plugin.settings.watchedFolders)
 					.onChange(async (value) => {
 						this.plugin.settings.watchedFolders = value;
 						await this.plugin.saveSettings();
 					})
 			);
-
-		new Setting(containerEl)
-			.setName("Show move notifications")
-			.setDesc("Display a toast notification when a file is moved")
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.plugin.settings.showMoveToast)
-					.onChange(async (value: boolean) => {
-						this.plugin.settings.showMoveToast = value;
-						await this.plugin.saveSettings();
-					})
-			);
-
-		new Setting(containerEl)
-			.setName("Show debug notifications")
-			.setDesc("Display detailed debug toast notifications (for troubleshooting)")
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.plugin.settings.showDebugToast)
-					.onChange(async (value: boolean) => {
-						this.plugin.settings.showDebugToast = value;
-						await this.plugin.saveSettings();
-					})
-			);
+		NOTIFICATIONS.forEach((toggle) => this.addToggle(toggle));
 
 		const topBar = containerEl.createDiv();
 		topBar.setCssStyles({
@@ -453,72 +525,79 @@ class AutoMoveSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName("Move Rules").setHeading();
 		const rulesContainer = containerEl.createDiv();
 
-		const renderRules = (filter: string) => {
+		const renderRules = () => {
 			rulesContainer.empty();
-			const term = filter.toLowerCase();
-
-			this.plugin.settings.rules.forEach((rule: MoveRule, idx: number) => {
-				if (
-					term &&
-					!rule.property.toLowerCase().includes(term) &&
-					!rule.value.toLowerCase().includes(term) &&
-					!rule.folder.toLowerCase().includes(term)
-				) {
+			this.plugin.settings.rules.forEach((rule, index) => {
+				if (!ruleMatchesFilter(rule, filterInput.value)) {
 					return;
 				}
 
-				const ruleSetting = new Setting(rulesContainer)
-					.setName("Rule")
-					.addText((text) =>
-						text
-							.setPlaceholder("Property")
-							.setValue(rule.property)
-							.onChange(async (value) => {
-								rule.property = value;
-								await this.plugin.saveSettings();
-							})
-					)
-					.addText((text) =>
-						text
-							.setPlaceholder("Value")
-							.setValue(rule.value)
-							.onChange(async (value) => {
-								rule.value = value;
-								await this.plugin.saveSettings();
-							})
-					)
-					.addText((text) =>
-						text
-							.setPlaceholder("Folder")
-							.setValue(rule.folder)
-							.onChange(async (value) => {
-								rule.folder = value;
-								await this.plugin.saveSettings();
-							})
-					)
-					.addButton((btn) => {
-						btn.buttonEl.addClass("mod-destructive");
-						btn.setButtonText("Delete")
-							.onClick(async () => {
-								this.plugin.settings.rules.splice(idx, 1);
-								await this.plugin.saveSettings();
-								renderRules(filterInput.value);
-							});
-					});
-				// Let the three fields wrap on narrow phone screens.
-				ruleSetting.controlEl.setCssStyles({ flexWrap: "wrap" });
+				const setting = new Setting(rulesContainer).setName("Rule");
+				this.addRuleFields(setting, rule);
+				setting.addButton((btn) => {
+					btn.buttonEl.addClass("mod-destructive");
+					btn.setButtonText("Delete")
+						.onClick(async () => {
+							await this.deleteRule(index);
+							renderRules();
+						});
+				});
 			});
 		};
 
 		addBtn.onclick = async () => {
-			this.plugin.settings.rules.unshift({ property: "", value: "", folder: "" });
-			await this.plugin.saveSettings();
+			await this.addRule();
 			filterInput.value = "";
-			renderRules("");
+			renderRules();
 		};
 
-		filterInput.addEventListener("input", () => renderRules(filterInput.value));
-		renderRules("");
+		filterInput.addEventListener("input", renderRules);
+		renderRules();
+	}
+
+	private addToggle({ key, name, desc }: typeof WATCH_ROOT): void {
+		new Setting(this.containerEl)
+			.setName(name)
+			.setDesc(desc)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings[key])
+					.onChange(async (value) => {
+						this.plugin.settings[key] = value;
+						await this.plugin.saveSettings();
+					})
+			);
+	}
+
+	private addRuleFields(setting: Setting, rule: MoveRule): void {
+		const fields: [keyof MoveRule, string][] = [
+			["property", "Property"],
+			["value", "Value"],
+			["folder", "Folder"],
+		];
+		for (const [key, placeholder] of fields) {
+			setting.addText((text) =>
+				text
+					.setPlaceholder(placeholder)
+					.setValue(rule[key])
+					.onChange(async (value) => {
+						rule[key] = value;
+						await this.plugin.saveSettings();
+					})
+			);
+		}
+		// Let the three fields wrap on narrow screens.
+		setting.controlEl.setCssStyles({ flexWrap: "wrap" });
+	}
+
+	private async addRule(): Promise<void> {
+		this.plugin.settings.rules.unshift({ property: "", value: "", folder: "" });
+		await this.plugin.saveSettings();
+	}
+
+	private async deleteRule(index: number): Promise<void> {
+		this.plugin.settings.rules.splice(index, 1);
+		await this.plugin.saveSettings();
 	}
 }
 
