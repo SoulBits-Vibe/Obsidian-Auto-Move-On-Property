@@ -128,12 +128,35 @@ class AutoMoveOnPropertyPlugin extends obsidian_1.Plugin {
     }
     isWatched(path) {
         const parent = path.split("/").slice(0, -1).join("/");
-        if (parent === "") {
-            return this.settings.watchRoot;
-        }
+        return parent === "" ? this.settings.watchRoot : this.getWatchedFolderPaths().includes(parent);
+    }
+    getWatchedFolderPaths() {
         return this.settings.watchedFolders
             .split(",")
-            .some((folder) => folder.trim() !== "" && (0, obsidian_1.normalizePath)(folder.trim()) === parent);
+            .filter((folder) => folder.trim() !== "")
+            .map((folder) => (0, obsidian_1.normalizePath)(folder.trim()));
+    }
+    /** Notes directly inside the watched locations. Reads only those folders, never the whole vault. */
+    getWatchedNotes() {
+        const folders = new Set();
+        if (this.settings.watchRoot) {
+            folders.add(this.app.vault.getRoot());
+        }
+        for (const path of this.getWatchedFolderPaths()) {
+            folders.add(this.app.vault.getAbstractFileByPath(path));
+        }
+        const notes = [];
+        for (const folder of folders) {
+            if (!(folder instanceof obsidian_1.TFolder)) {
+                continue;
+            }
+            for (const child of folder.children) {
+                if (child instanceof obsidian_1.TFile && child.extension === "md") {
+                    notes.push(child);
+                }
+            }
+        }
+        return notes;
     }
     planMove(file, content, showDebug = true) {
         const debug = (message) => {
@@ -202,10 +225,7 @@ class AutoMoveOnPropertyPlugin extends obsidian_1.Plugin {
         const moves = [];
         const blocked = [];
         const claimed = new Set();
-        for (const file of this.app.vault.getMarkdownFiles()) {
-            if (!this.isWatched(file.path)) {
-                continue;
-            }
+        for (const file of this.getWatchedNotes()) {
             const move = this.planMove(file, await this.app.vault.cachedRead(file), false);
             if (!move) {
                 continue;
@@ -292,51 +312,99 @@ class SortPreviewModal extends obsidian_1.Modal {
         }
     }
 }
+const WATCH_ROOT = {
+    key: "watchRoot",
+    name: "Always watch vault root",
+    desc: "If enabled, notes in the vault root will always be watched.",
+};
+const WATCHED_FOLDERS = {
+    name: "Watched folders",
+    desc: "Comma-separated list of folders to watch (e.g. folder1,folder/folder2). Does not affect vault root.",
+    placeholder: "folder1,folder/folder2",
+};
+const NOTIFICATIONS = [
+    {
+        key: "showMoveToast",
+        name: "Show move notifications",
+        desc: "Display a toast notification when a file is moved",
+    },
+    {
+        key: "showDebugToast",
+        name: "Show debug notifications",
+        desc: "Display detailed debug toast notifications (for troubleshooting)",
+    },
+];
+function ruleMatchesFilter(rule, filter) {
+    if (!rule) {
+        return false;
+    }
+    const term = filter.trim().toLowerCase();
+    const texts = [rule.property, rule.value, rule.folder];
+    // A new, still empty rule always shows, so adding one while filtering doesn't hide it.
+    return texts.every((text) => !text) || texts.some((text) => text.toLowerCase().includes(term));
+}
 class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
     constructor(app, plugin) {
         super(app, plugin);
         this.plugin = plugin;
     }
+    /** Settings screen for Obsidian 1.13 and later, which also makes the settings searchable. */
+    getSettingDefinitions() {
+        const toggle = ({ key, name, desc }) => ({
+            name,
+            desc,
+            control: { type: "toggle", key },
+        });
+        return [
+            toggle(WATCH_ROOT),
+            {
+                name: WATCHED_FOLDERS.name,
+                desc: WATCHED_FOLDERS.desc,
+                control: { type: "text", key: "watchedFolders", placeholder: WATCHED_FOLDERS.placeholder },
+            },
+            ...NOTIFICATIONS.map(toggle),
+            {
+                type: "list",
+                heading: "Move Rules",
+                emptyState: "No rules yet. Add one to start moving notes.",
+                search: {
+                    placeholder: "filter rules...",
+                    match: (def, query) => ruleMatchesFilter(this.plugin.settings.rules[Number(def.id)], query),
+                },
+                addItem: {
+                    name: "Add Rule",
+                    action: () => {
+                        void this.addRule().then(() => this.update());
+                    },
+                },
+                onDelete: (index) => {
+                    void this.deleteRule(index).then(() => this.update());
+                },
+                items: this.plugin.settings.rules.map((rule, index) => ({
+                    id: String(index),
+                    name: "Rule",
+                    aliases: [rule.property, rule.value, rule.folder],
+                    render: (setting) => this.addRuleFields(setting, rule),
+                })),
+            },
+        ];
+    }
+    /** Settings screen for Obsidian versions before 1.13. Keep it in step with getSettingDefinitions(). */
     display() {
         const { containerEl } = this;
         containerEl.empty();
+        this.addToggle(WATCH_ROOT);
         new obsidian_1.Setting(containerEl)
-            .setName("Always watch vault root")
-            .setDesc("If enabled, notes in the vault root will always be watched.")
-            .addToggle((toggle) => toggle
-            .setValue(this.plugin.settings.watchRoot)
-            .onChange(async (value) => {
-            this.plugin.settings.watchRoot = value;
-            await this.plugin.saveSettings();
-        }));
-        new obsidian_1.Setting(containerEl)
-            .setName("Watched folders")
-            .setDesc("Comma-separated list of folders to watch (e.g. folder1,folder/folder2). Does not affect vault root.")
+            .setName(WATCHED_FOLDERS.name)
+            .setDesc(WATCHED_FOLDERS.desc)
             .addText((text) => text
-            .setPlaceholder("folder1,folder/folder2")
-            .setValue(this.plugin.settings.watchedFolders || "")
+            .setPlaceholder(WATCHED_FOLDERS.placeholder)
+            .setValue(this.plugin.settings.watchedFolders)
             .onChange(async (value) => {
             this.plugin.settings.watchedFolders = value;
             await this.plugin.saveSettings();
         }));
-        new obsidian_1.Setting(containerEl)
-            .setName("Show move notifications")
-            .setDesc("Display a toast notification when a file is moved")
-            .addToggle((toggle) => toggle
-            .setValue(this.plugin.settings.showMoveToast)
-            .onChange(async (value) => {
-            this.plugin.settings.showMoveToast = value;
-            await this.plugin.saveSettings();
-        }));
-        new obsidian_1.Setting(containerEl)
-            .setName("Show debug notifications")
-            .setDesc("Display detailed debug toast notifications (for troubleshooting)")
-            .addToggle((toggle) => toggle
-            .setValue(this.plugin.settings.showDebugToast)
-            .onChange(async (value) => {
-            this.plugin.settings.showDebugToast = value;
-            await this.plugin.saveSettings();
-        }));
+        NOTIFICATIONS.forEach((toggle) => this.addToggle(toggle));
         const topBar = containerEl.createDiv();
         topBar.setCssStyles({
             display: "flex",
@@ -358,60 +426,68 @@ class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
         });
         new obsidian_1.Setting(containerEl).setName("Move Rules").setHeading();
         const rulesContainer = containerEl.createDiv();
-        const renderRules = (filter) => {
+        const renderRules = () => {
             rulesContainer.empty();
-            const term = filter.toLowerCase();
-            this.plugin.settings.rules.forEach((rule, idx) => {
-                if (term &&
-                    !rule.property.toLowerCase().includes(term) &&
-                    !rule.value.toLowerCase().includes(term) &&
-                    !rule.folder.toLowerCase().includes(term)) {
+            this.plugin.settings.rules.forEach((rule, index) => {
+                if (!ruleMatchesFilter(rule, filterInput.value)) {
                     return;
                 }
-                const ruleSetting = new obsidian_1.Setting(rulesContainer)
-                    .setName("Rule")
-                    .addText((text) => text
-                    .setPlaceholder("Property")
-                    .setValue(rule.property)
-                    .onChange(async (value) => {
-                    rule.property = value;
-                    await this.plugin.saveSettings();
-                }))
-                    .addText((text) => text
-                    .setPlaceholder("Value")
-                    .setValue(rule.value)
-                    .onChange(async (value) => {
-                    rule.value = value;
-                    await this.plugin.saveSettings();
-                }))
-                    .addText((text) => text
-                    .setPlaceholder("Folder")
-                    .setValue(rule.folder)
-                    .onChange(async (value) => {
-                    rule.folder = value;
-                    await this.plugin.saveSettings();
-                }))
-                    .addButton((btn) => {
+                const setting = new obsidian_1.Setting(rulesContainer).setName("Rule");
+                this.addRuleFields(setting, rule);
+                setting.addButton((btn) => {
                     btn.buttonEl.addClass("mod-destructive");
                     btn.setButtonText("Delete")
                         .onClick(async () => {
-                        this.plugin.settings.rules.splice(idx, 1);
-                        await this.plugin.saveSettings();
-                        renderRules(filterInput.value);
+                        await this.deleteRule(index);
+                        renderRules();
                     });
                 });
-                // Let the three fields wrap on narrow phone screens.
-                ruleSetting.controlEl.setCssStyles({ flexWrap: "wrap" });
             });
         };
         addBtn.onclick = async () => {
-            this.plugin.settings.rules.unshift({ property: "", value: "", folder: "" });
-            await this.plugin.saveSettings();
+            await this.addRule();
             filterInput.value = "";
-            renderRules("");
+            renderRules();
         };
-        filterInput.addEventListener("input", () => renderRules(filterInput.value));
-        renderRules("");
+        filterInput.addEventListener("input", renderRules);
+        renderRules();
+    }
+    addToggle({ key, name, desc }) {
+        new obsidian_1.Setting(this.containerEl)
+            .setName(name)
+            .setDesc(desc)
+            .addToggle((toggle) => toggle
+            .setValue(this.plugin.settings[key])
+            .onChange(async (value) => {
+            this.plugin.settings[key] = value;
+            await this.plugin.saveSettings();
+        }));
+    }
+    addRuleFields(setting, rule) {
+        const fields = [
+            ["property", "Property"],
+            ["value", "Value"],
+            ["folder", "Folder"],
+        ];
+        for (const [key, placeholder] of fields) {
+            setting.addText((text) => text
+                .setPlaceholder(placeholder)
+                .setValue(rule[key])
+                .onChange(async (value) => {
+                rule[key] = value;
+                await this.plugin.saveSettings();
+            }));
+        }
+        // Let the three fields wrap on narrow screens.
+        setting.controlEl.setCssStyles({ flexWrap: "wrap" });
+    }
+    async addRule() {
+        this.plugin.settings.rules.unshift({ property: "", value: "", folder: "" });
+        await this.plugin.saveSettings();
+    }
+    async deleteRule(index) {
+        this.plugin.settings.rules.splice(index, 1);
+        await this.plugin.saveSettings();
     }
 }
 module.exports = AutoMoveOnPropertyPlugin;
