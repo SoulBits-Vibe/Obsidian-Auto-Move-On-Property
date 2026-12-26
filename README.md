@@ -65,6 +65,8 @@ Each rule has three fields:
 | Value | The value that triggers the move |
 | Folder | The destination folder |
 
+When you type in a folder field, Obsidian 1.4.10 and later suggests your existing folders. You can also type a new folder name, and it is created on the first move.
+
 New rules appear at the top of the list. Use the filter box to narrow long rule lists.
 
 ## Manual Installation

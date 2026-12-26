@@ -9,9 +9,22 @@
 	flex: 1;
 }
 
-/* Let the three rule fields wrap on narrow screens. */
+/* Give the three rule fields the whole row, with the most room for the folder path. */
+.auto-move-rule .setting-item-info {
+	display: none;
+}
+
 .auto-move-rule .setting-item-control {
-	flex-wrap: wrap;
+	flex: 1;
+}
+
+.auto-move-rule .setting-item-control input[type="text"] {
+	flex: 1;
+	min-width: 0;
+}
+
+.auto-move-rule .setting-item-control input[type="text"].auto-move-folder {
+	flex: 2;
 }
 
 .auto-move-preview-list {

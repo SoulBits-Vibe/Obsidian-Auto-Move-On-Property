@@ -311,6 +311,45 @@ class SortPreviewModal extends obsidian_1.Modal {
         }
     }
 }
+function listFolderPaths(folder) {
+    const paths = [];
+    for (const child of folder.children) {
+        if (child instanceof obsidian_1.TFolder) {
+            paths.push(child.path, ...listFolderPaths(child));
+        }
+    }
+    return paths;
+}
+/**
+ * Suggests existing folders while typing. New folder names can still be typed by hand.
+ * With `multiple`, the field holds a comma-separated list and only its last entry is completed.
+ */
+function suggestFolders(app, text, multiple, onPick) {
+    const splitLastEntry = (value) => {
+        const start = multiple ? value.lastIndexOf(",") + 1 : 0;
+        return [value.slice(0, start), value.slice(start).trim()];
+    };
+    if ((0, obsidian_1.requireApiVersion)("1.4.10")) {
+        class FolderSuggest extends obsidian_1.AbstractInputSuggest {
+            getSuggestions(query) {
+                const term = splitLastEntry(query)[1].toLowerCase();
+                return listFolderPaths(app.vault.getRoot())
+                    .filter((path) => path.toLowerCase().includes(term))
+                    .sort((a, b) => a.localeCompare(b));
+            }
+            renderSuggestion(path, el) {
+                el.setText(path);
+            }
+            selectSuggestion(path) {
+                const value = splitLastEntry(text.getValue())[0] + path;
+                text.setValue(value);
+                onPick(value);
+                this.close();
+            }
+        }
+        new FolderSuggest(app, text.inputEl);
+    }
+}
 const WATCH_ROOT = {
     key: "watchRoot",
     name: "Always watch vault root",
@@ -359,22 +398,35 @@ class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
             {
                 name: WATCHED_FOLDERS.name,
                 desc: WATCHED_FOLDERS.desc,
-                control: { type: "text", key: "watchedFolders", placeholder: WATCHED_FOLDERS.placeholder },
+                render: (setting) => this.addWatchedFoldersField(setting),
             },
             ...NOTIFICATIONS.map(toggle),
             {
-                type: "list",
+                type: "group",
                 heading: "Move rules",
+                items: [
+                    {
+                        name: "Add a move rule",
+                        desc: "New rules appear at the top of the list.",
+                        render: (setting) => {
+                            setting.addButton((button) => button
+                                .setButtonText("Add rule")
+                                .setCta()
+                                .onClick(async () => {
+                                await this.addRule();
+                                this.refreshRules();
+                            }));
+                        },
+                    },
+                ],
+            },
+            {
+                type: "list",
+                heading: "Your rules",
                 emptyState: "No rules yet. Add one to start moving notes.",
                 search: {
                     placeholder: "Filter rules...",
                     match: (def, query) => ruleMatchesFilter(this.plugin.settings.rules[Number(def.id)], query),
-                },
-                addItem: {
-                    name: "Add rule",
-                    action: () => {
-                        void this.addRule().then(() => this.refreshRules());
-                    },
                 },
                 onDelete: (index) => {
                     void this.deleteRule(index).then(() => this.refreshRules());
@@ -398,16 +450,9 @@ class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
         const { containerEl } = this;
         containerEl.empty();
         this.addToggle(WATCH_ROOT);
-        new obsidian_1.Setting(containerEl)
+        this.addWatchedFoldersField(new obsidian_1.Setting(containerEl)
             .setName(WATCHED_FOLDERS.name)
-            .setDesc(WATCHED_FOLDERS.desc)
-            .addText((text) => text
-            .setPlaceholder(WATCHED_FOLDERS.placeholder)
-            .setValue(this.plugin.settings.watchedFolders)
-            .onChange(async (value) => {
-            this.plugin.settings.watchedFolders = value;
-            await this.plugin.saveSettings();
-        }));
+            .setDesc(WATCHED_FOLDERS.desc));
         NOTIFICATIONS.forEach((toggle) => this.addToggle(toggle));
         const topBar = containerEl.createDiv({ cls: "auto-move-top-bar" });
         const addBtn = topBar.createEl("button", { text: "Add rule" });
@@ -453,6 +498,19 @@ class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
             await this.plugin.saveSettings();
         }));
     }
+    addWatchedFoldersField(setting) {
+        const save = (value) => {
+            this.plugin.settings.watchedFolders = value;
+            void this.plugin.saveSettings();
+        };
+        setting.addText((text) => {
+            text
+                .setPlaceholder(WATCHED_FOLDERS.placeholder)
+                .setValue(this.plugin.settings.watchedFolders)
+                .onChange(save);
+            suggestFolders(this.app, text, true, save);
+        });
+    }
     addRuleFields(setting, rule) {
         const fields = [
             ["property", "Property"],
@@ -460,13 +518,20 @@ class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
             ["folder", "Folder"],
         ];
         for (const [key, placeholder] of fields) {
-            setting.addText((text) => text
-                .setPlaceholder(placeholder)
-                .setValue(rule[key])
-                .onChange(async (value) => {
+            const save = (value) => {
                 rule[key] = value;
-                await this.plugin.saveSettings();
-            }));
+                void this.plugin.saveSettings();
+            };
+            setting.addText((text) => {
+                text
+                    .setPlaceholder(placeholder)
+                    .setValue(rule[key])
+                    .onChange(save);
+                if (key === "folder") {
+                    text.inputEl.addClass("auto-move-folder");
+                    suggestFolders(this.app, text, false, save);
+                }
+            });
         }
         setting.settingEl.addClass("auto-move-rule");
     }
