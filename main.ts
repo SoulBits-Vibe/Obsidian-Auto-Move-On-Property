@@ -1,4 +1,5 @@
 import {
+	AbstractInputSuggest,
 	App,
 	Modal,
 	Notice,
@@ -8,8 +9,10 @@ import {
 	SettingDefinitionItem,
 	TFile,
 	TFolder,
+	TextComponent,
 	normalizePath,
 	parseYaml,
+	requireApiVersion,
 } from "obsidian";
 
 interface MoveRule {
@@ -383,11 +386,54 @@ class SortPreviewModal extends Modal {
 	}
 
 	private renderList(moves: PlannedMove[]): void {
-		const list = this.contentEl.createEl("ul");
-		list.setCssStyles({ maxHeight: "35vh", overflowY: "auto", overflowWrap: "anywhere" });
+		const list = this.contentEl.createEl("ul", { cls: "auto-move-preview-list" });
 		for (const move of moves) {
 			list.createEl("li", { text: `${move.fromPath} \u2192 ${move.toFolder}` });
 		}
+	}
+}
+
+function listFolderPaths(folder: TFolder): string[] {
+	const paths: string[] = [];
+	for (const child of folder.children) {
+		if (child instanceof TFolder) {
+			paths.push(child.path, ...listFolderPaths(child));
+		}
+	}
+	return paths;
+}
+
+/**
+ * Suggests existing folders while typing. New folder names can still be typed by hand.
+ * With `multiple`, the field holds a comma-separated list and only its last entry is completed.
+ */
+function suggestFolders(app: App, text: TextComponent, multiple: boolean, onPick: (value: string) => void): void {
+	const splitLastEntry = (value: string): [string, string] => {
+		const start = multiple ? value.lastIndexOf(",") + 1 : 0;
+		return [value.slice(0, start), value.slice(start).trim()];
+	};
+
+	if (requireApiVersion("1.4.10")) {
+		class FolderSuggest extends AbstractInputSuggest<string> {
+			protected getSuggestions(query: string): string[] {
+				const term = splitLastEntry(query)[1].toLowerCase();
+				return listFolderPaths(app.vault.getRoot())
+					.filter((path) => path.toLowerCase().includes(term))
+					.sort((a, b) => a.localeCompare(b));
+			}
+
+			renderSuggestion(path: string, el: HTMLElement): void {
+				el.setText(path);
+			}
+
+			selectSuggestion(path: string): void {
+				const value = splitLastEntry(text.getValue())[0] + path;
+				text.setValue(value);
+				onPick(value);
+				this.close();
+			}
+		}
+		new FolderSuggest(app, text.inputEl);
 	}
 }
 
@@ -450,26 +496,41 @@ class AutoMoveSettingTab extends PluginSettingTab {
 			{
 				name: WATCHED_FOLDERS.name,
 				desc: WATCHED_FOLDERS.desc,
-				control: { type: "text", key: "watchedFolders", placeholder: WATCHED_FOLDERS.placeholder },
+				render: (setting: Setting) => this.addWatchedFoldersField(setting),
 			},
 			...NOTIFICATIONS.map(toggle),
 			{
+				type: "group",
+				heading: "Move rules",
+				items: [
+					{
+						name: "Add a move rule",
+						desc: "New rules appear at the top of the list.",
+						render: (setting: Setting) => {
+							setting.addButton((button) =>
+								button
+									.setButtonText("Add rule")
+									.setCta()
+									.onClick(async () => {
+										await this.addRule();
+										this.refreshRules();
+									})
+							);
+						},
+					},
+				],
+			},
+			{
 				type: "list",
-				heading: "Move Rules",
+				heading: "Your rules",
 				emptyState: "No rules yet. Add one to start moving notes.",
 				search: {
-					placeholder: "filter rules...",
+					placeholder: "Filter rules...",
 					match: (def, query) =>
 						ruleMatchesFilter(this.plugin.settings.rules[Number(def.id)], query),
 				},
-				addItem: {
-					name: "Add Rule",
-					action: () => {
-						void this.addRule().then(() => this.update());
-					},
-				},
 				onDelete: (index) => {
-					void this.deleteRule(index).then(() => this.update());
+					void this.deleteRule(index).then(() => this.refreshRules());
 				},
 				items: this.plugin.settings.rules.map((rule, index) => ({
 					id: String(index),
@@ -481,48 +542,33 @@ class AutoMoveSettingTab extends PluginSettingTab {
 		];
 	}
 
+	private refreshRules(): void {
+		if (requireApiVersion("1.13.0")) {
+			this.update();
+		}
+	}
+
 	/** Settings screen for Obsidian versions before 1.13. Keep it in step with getSettingDefinitions(). */
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
 
 		this.addToggle(WATCH_ROOT);
-		new Setting(containerEl)
-			.setName(WATCHED_FOLDERS.name)
-			.setDesc(WATCHED_FOLDERS.desc)
-			.addText((text) =>
-				text
-					.setPlaceholder(WATCHED_FOLDERS.placeholder)
-					.setValue(this.plugin.settings.watchedFolders)
-					.onChange(async (value) => {
-						this.plugin.settings.watchedFolders = value;
-						await this.plugin.saveSettings();
-					})
-			);
+		this.addWatchedFoldersField(
+			new Setting(containerEl)
+				.setName(WATCHED_FOLDERS.name)
+				.setDesc(WATCHED_FOLDERS.desc)
+		);
 		NOTIFICATIONS.forEach((toggle) => this.addToggle(toggle));
 
-		const topBar = containerEl.createDiv();
-		topBar.setCssStyles({
-			display: "flex",
-			gap: "10px",
-			alignItems: "center",
-			marginBottom: "12px",
-		});
+		const topBar = containerEl.createDiv({ cls: "auto-move-top-bar" });
 
-		const addBtn = topBar.createEl("button", { text: "+ Add Rule" });
+		const addBtn = topBar.createEl("button", { text: "Add rule" });
 		const filterInput = topBar.createEl("input");
 		filterInput.type = "text";
-		filterInput.placeholder = "filter rules...";
-		filterInput.setCssStyles({
-			flex: "1",
-			padding: "4px 8px",
-			borderRadius: "4px",
-			border: "1px solid var(--background-modifier-border)",
-			background: "var(--background-primary)",
-			color: "var(--text-normal)",
-		});
+		filterInput.placeholder = "Filter rules...";
 
-		new Setting(containerEl).setName("Move Rules").setHeading();
+		new Setting(containerEl).setName("Move rules").setHeading();
 		const rulesContainer = containerEl.createDiv();
 
 		const renderRules = () => {
@@ -569,6 +615,20 @@ class AutoMoveSettingTab extends PluginSettingTab {
 			);
 	}
 
+	private addWatchedFoldersField(setting: Setting): void {
+		const save = (value: string) => {
+			this.plugin.settings.watchedFolders = value;
+			void this.plugin.saveSettings();
+		};
+		setting.addText((text) => {
+			text
+				.setPlaceholder(WATCHED_FOLDERS.placeholder)
+				.setValue(this.plugin.settings.watchedFolders)
+				.onChange(save);
+			suggestFolders(this.app, text, true, save);
+		});
+	}
+
 	private addRuleFields(setting: Setting, rule: MoveRule): void {
 		const fields: [keyof MoveRule, string][] = [
 			["property", "Property"],
@@ -576,18 +636,22 @@ class AutoMoveSettingTab extends PluginSettingTab {
 			["folder", "Folder"],
 		];
 		for (const [key, placeholder] of fields) {
-			setting.addText((text) =>
+			const save = (value: string) => {
+				rule[key] = value;
+				void this.plugin.saveSettings();
+			};
+			setting.addText((text) => {
 				text
 					.setPlaceholder(placeholder)
 					.setValue(rule[key])
-					.onChange(async (value) => {
-						rule[key] = value;
-						await this.plugin.saveSettings();
-					})
-			);
+					.onChange(save);
+				if (key === "folder") {
+					text.inputEl.addClass("auto-move-folder");
+					suggestFolders(this.app, text, false, save);
+				}
+			});
 		}
-		// Let the three fields wrap on narrow screens.
-		setting.controlEl.setCssStyles({ flexWrap: "wrap" });
+		setting.settingEl.addClass("auto-move-rule");
 	}
 
 	private async addRule(): Promise<void> {

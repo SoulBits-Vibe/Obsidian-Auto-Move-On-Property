@@ -38,7 +38,7 @@ jobs:
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.version }}" main.js manifest.json --clobber
+        run: gh release upload "${{ inputs.version }}" main.js manifest.json styles.css --clobber
 
       - name: Attest release assets
         uses: actions/attest-build-provenance@v2
@@ -46,3 +46,4 @@ jobs:
           subject-path: |
             main.js
             manifest.json
+            styles.css
