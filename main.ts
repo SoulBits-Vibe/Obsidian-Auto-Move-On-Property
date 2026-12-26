@@ -10,6 +10,7 @@ import {
 	TFolder,
 	normalizePath,
 	parseYaml,
+	requireApiVersion,
 } from "obsidian";
 
 interface MoveRule {
@@ -383,8 +384,7 @@ class SortPreviewModal extends Modal {
 	}
 
 	private renderList(moves: PlannedMove[]): void {
-		const list = this.contentEl.createEl("ul");
-		list.setCssStyles({ maxHeight: "35vh", overflowY: "auto", overflowWrap: "anywhere" });
+		const list = this.contentEl.createEl("ul", { cls: "auto-move-preview-list" });
 		for (const move of moves) {
 			list.createEl("li", { text: `${move.fromPath} \u2192 ${move.toFolder}` });
 		}
@@ -455,21 +455,21 @@ class AutoMoveSettingTab extends PluginSettingTab {
 			...NOTIFICATIONS.map(toggle),
 			{
 				type: "list",
-				heading: "Move Rules",
+				heading: "Move rules",
 				emptyState: "No rules yet. Add one to start moving notes.",
 				search: {
-					placeholder: "filter rules...",
+					placeholder: "Filter rules...",
 					match: (def, query) =>
 						ruleMatchesFilter(this.plugin.settings.rules[Number(def.id)], query),
 				},
 				addItem: {
-					name: "Add Rule",
+					name: "Add rule",
 					action: () => {
-						void this.addRule().then(() => this.update());
+						void this.addRule().then(() => this.refreshRules());
 					},
 				},
 				onDelete: (index) => {
-					void this.deleteRule(index).then(() => this.update());
+					void this.deleteRule(index).then(() => this.refreshRules());
 				},
 				items: this.plugin.settings.rules.map((rule, index) => ({
 					id: String(index),
@@ -479,6 +479,12 @@ class AutoMoveSettingTab extends PluginSettingTab {
 				})),
 			},
 		];
+	}
+
+	private refreshRules(): void {
+		if (requireApiVersion("1.13.0")) {
+			this.update();
+		}
 	}
 
 	/** Settings screen for Obsidian versions before 1.13. Keep it in step with getSettingDefinitions(). */
@@ -501,28 +507,14 @@ class AutoMoveSettingTab extends PluginSettingTab {
 			);
 		NOTIFICATIONS.forEach((toggle) => this.addToggle(toggle));
 
-		const topBar = containerEl.createDiv();
-		topBar.setCssStyles({
-			display: "flex",
-			gap: "10px",
-			alignItems: "center",
-			marginBottom: "12px",
-		});
+		const topBar = containerEl.createDiv({ cls: "auto-move-top-bar" });
 
-		const addBtn = topBar.createEl("button", { text: "+ Add Rule" });
+		const addBtn = topBar.createEl("button", { text: "Add rule" });
 		const filterInput = topBar.createEl("input");
 		filterInput.type = "text";
-		filterInput.placeholder = "filter rules...";
-		filterInput.setCssStyles({
-			flex: "1",
-			padding: "4px 8px",
-			borderRadius: "4px",
-			border: "1px solid var(--background-modifier-border)",
-			background: "var(--background-primary)",
-			color: "var(--text-normal)",
-		});
+		filterInput.placeholder = "Filter rules...";
 
-		new Setting(containerEl).setName("Move Rules").setHeading();
+		new Setting(containerEl).setName("Move rules").setHeading();
 		const rulesContainer = containerEl.createDiv();
 
 		const renderRules = () => {
@@ -586,8 +578,7 @@ class AutoMoveSettingTab extends PluginSettingTab {
 					})
 			);
 		}
-		// Let the three fields wrap on narrow screens.
-		setting.controlEl.setCssStyles({ flexWrap: "wrap" });
+		setting.settingEl.addClass("auto-move-rule");
 	}
 
 	private async addRule(): Promise<void> {

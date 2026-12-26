@@ -55,7 +55,7 @@ Notes move when they are edited. To sort notes you already have, run **Sort exis
 - **Show move notifications**: show a notice when a note is moved.
 - **Show debug notifications**: show troubleshooting notices while rules are checked.
 
-## Move Rules
+## Move rules
 
 Each rule has three fields:
 
@@ -69,9 +69,9 @@ New rules appear at the top of the list. Use the filter box to narrow long rule 
 
 ## Manual Installation
 
-1. Download `main.js` and `manifest.json` from the latest release.
+1. Download `main.js`, `manifest.json`, and `styles.css` from the latest release.
 2. Create this folder in your vault: `.obsidian/plugins/auto-move-on-property/`
-3. Put `main.js` and `manifest.json` in that folder.
+3. Put `main.js`, `manifest.json`, and `styles.css` in that folder.
 4. Reload Obsidian.
 5. Enable the plugin under Settings -> Community plugins.
 

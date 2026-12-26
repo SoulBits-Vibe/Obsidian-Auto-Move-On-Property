@@ -1,0 +1,21 @@
+.auto-move-top-bar {
+	display: flex;
+	gap: 10px;
+	align-items: center;
+	margin-bottom: 12px;
+}
+
+.auto-move-top-bar input {
+	flex: 1;
+}
+
+/* Let the three rule fields wrap on narrow screens. */
+.auto-move-rule .setting-item-control {
+	flex-wrap: wrap;
+}
+
+.auto-move-preview-list {
+	max-height: 35vh;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
