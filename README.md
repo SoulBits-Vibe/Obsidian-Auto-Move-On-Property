@@ -11,7 +11,6 @@ Auto Move On Property is an Obsidian plugin that moves notes into folders based 
 - Moves matching notes to the folder set in the rule
 - Supports single-value properties and YAML list properties
 - Tells you when a note can't move because the destination already has a note with that name
-- Works on desktop, phones, and tablets
 
 ## Example
 
