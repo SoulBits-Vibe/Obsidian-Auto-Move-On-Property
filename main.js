@@ -39,94 +39,203 @@ function parseSettings(data) {
     }
     return settings;
 }
+function extractFrontmatter(content) {
+    const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    return match ? match[1] : null;
+}
+function parseFrontmatter(yaml) {
+    try {
+        return (0, obsidian_1.parseYaml)(yaml);
+    }
+    catch (_a) {
+        // Half-typed frontmatter is often invalid YAML. The values as written are still checked.
+        return null;
+    }
+}
+// Values exactly as written, so "1.0" or "007" can match before YAML turns them into numbers.
+function getWrittenValues(yaml, property) {
+    const lines = yaml.split(/\r?\n/);
+    const start = lines.findIndex((line) => line.startsWith(`${property}:`));
+    if (start === -1) {
+        return [];
+    }
+    const inline = lines[start].slice(property.length + 1).trim();
+    if (inline) {
+        return [inline];
+    }
+    const items = [];
+    for (const line of lines.slice(start + 1)) {
+        const item = line.match(/^\s*-\s+(.*)$/);
+        if (!item) {
+            break;
+        }
+        items.push(item[1].trim());
+    }
+    return items;
+}
+function getParsedValues(parsed, property) {
+    if (typeof parsed !== "object" || parsed === null) {
+        return [];
+    }
+    const entry = Object.entries(parsed).find(([key]) => key === property);
+    const value = entry ? entry[1] : null;
+    const items = Array.isArray(value) ? value : [value];
+    return items
+        .filter((item) => typeof item === "string" || typeof item === "number" || typeof item === "boolean")
+        .map((item) => String(item).trim());
+}
+function findMatchingRule(yaml, rules) {
+    const parsed = parseFrontmatter(yaml);
+    for (const rule of rules) {
+        const property = rule.property.trim();
+        const value = rule.value.trim();
+        if (!property || !value || !rule.folder.trim()) {
+            continue;
+        }
+        if (getParsedValues(parsed, property).includes(value) ||
+            getWrittenValues(yaml, property).includes(value)) {
+            return rule;
+        }
+    }
+    return null;
+}
 class AutoMoveOnPropertyPlugin extends obsidian_1.Plugin {
     constructor() {
         super(...arguments);
         this.settings = DEFAULT_SETTINGS;
+        this.reportedProblems = new Set();
     }
     async onload() {
         await this.loadSettings();
         this.addSettingTab(new AutoMoveSettingTab(this.app, this));
+        this.addCommand({
+            id: "sort-existing-notes",
+            name: "Sort existing notes",
+            callback: () => {
+                void this.previewExistingNotes();
+            },
+        });
         this.registerEvent(this.app.vault.on("modify", async (file) => {
-            if (!(file instanceof obsidian_1.TFile) || file.extension !== "md") {
-                return;
-            }
-            const path = file.path;
-            const watchedFolders = (this.settings.watchedFolders || "")
-                .split(",")
-                .map((folder) => (0, obsidian_1.normalizePath)(folder.trim()))
-                .filter((folder) => folder.length > 0);
-            if (this.settings.watchRoot) {
-                watchedFolders.push("");
-            }
-            const isWatched = watchedFolders.some((folder) => {
-                if (folder === "") {
-                    return !path.includes("/");
-                }
-                return path.startsWith(`${folder}/`) &&
-                    path.split("/").length === folder.split("/").length + 1;
-            });
-            if (this.settings.showDebugToast) {
-                new obsidian_1.Notice(`[Debug] File: ${file.name}, Path: "${path}", Watched: ${isWatched}`);
-            }
-            if (!isWatched) {
-                if (this.settings.showDebugToast) {
-                    new obsidian_1.Notice(`[Debug] Skipping ${file.name} - not in watched location`);
-                }
-                return;
-            }
-            const content = await this.app.vault.read(file);
-            const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-            if (!match) {
-                if (this.settings.showDebugToast) {
-                    new obsidian_1.Notice(`[Debug] No YAML frontmatter found in ${file.name}`);
-                }
-                return;
-            }
-            const yaml = match[1];
-            if (this.settings.showDebugToast) {
-                new obsidian_1.Notice(`[Debug] YAML found, checking ${this.settings.rules.length} rules...`);
-                new obsidian_1.Notice(`[Debug] YAML preview: ${yaml.substring(0, 200).replace(/\n/g, " | ")}`);
-            }
-            for (const rule of this.settings.rules) {
-                const singleMatch = yaml.match(new RegExp(`^${escapeRegex(rule.property)}:[ \t]*["']?([^"'\n]+)["']?`, "m"));
-                let matched = false;
-                if (singleMatch && (singleMatch[1] || "").trim() === rule.value) {
-                    matched = true;
-                    if (this.settings.showDebugToast) {
-                        new obsidian_1.Notice(`[Debug] Match: ${rule.property}=${rule.value} (single-line)`);
-                    }
-                }
-                else {
-                    const listBlock = yaml.match(new RegExp(`^${escapeRegex(rule.property)}:\\s*\r?\n([\\s\\S]*?)(?=^[\\w-]+:\\s*|$)`, "m"));
-                    if (listBlock) {
-                        const items = listBlock[1]
-                            .split(/\r?\n/)
-                            .map((line) => line.replace(/^[ \t]*-[ \t]*/, "").trim())
-                            .filter((item) => item.length > 0);
-                        if (items.includes(rule.value)) {
-                            matched = true;
-                            if (this.settings.showDebugToast) {
-                                new obsidian_1.Notice(`[Debug] Match: ${rule.property}=${rule.value} (list: [${items.join(", ")}])`);
-                            }
-                        }
-                    }
-                }
-                if (matched) {
-                    const newFolder = (0, obsidian_1.normalizePath)(rule.folder);
-                    const newPath = `${newFolder}/${file.name}`;
-                    if (path === newPath) {
-                        return;
-                    }
-                    await this.app.vault.adapter.mkdir(newFolder).catch(() => { });
-                    await this.app.fileManager.renameFile(file, newPath);
-                    if (this.settings.showMoveToast) {
-                        new obsidian_1.Notice(`Moved: ${file.name} -> ${newFolder}`);
-                    }
-                    return;
-                }
+            if (file instanceof obsidian_1.TFile && file.extension === "md") {
+                await this.handleModifiedNote(file);
             }
         }));
+    }
+    debug(message) {
+        if (this.settings.showDebugToast) {
+            new obsidian_1.Notice(`[Debug] ${message}`);
+        }
+    }
+    isWatched(path) {
+        const parent = path.split("/").slice(0, -1).join("/");
+        if (parent === "") {
+            return this.settings.watchRoot;
+        }
+        return this.settings.watchedFolders
+            .split(",")
+            .some((folder) => folder.trim() !== "" && (0, obsidian_1.normalizePath)(folder.trim()) === parent);
+    }
+    planMove(file, content, showDebug = true) {
+        const debug = (message) => {
+            if (showDebug) {
+                this.debug(message);
+            }
+        };
+        const yaml = extractFrontmatter(content);
+        if (yaml === null) {
+            debug(`No YAML frontmatter found in ${file.name}`);
+            return null;
+        }
+        const rule = findMatchingRule(yaml, this.settings.rules);
+        if (!rule) {
+            debug(`No matching rule for ${file.name} (${this.settings.rules.length} checked)`);
+            return null;
+        }
+        debug(`Match: ${rule.property}=${rule.value}`);
+        const toFolder = (0, obsidian_1.normalizePath)(rule.folder.trim());
+        const toPath = toFolder === "/" ? file.name : `${toFolder}/${file.name}`;
+        return toPath === file.path ? null : { file, fromPath: file.path, toFolder, toPath };
+    }
+    async handleModifiedNote(file) {
+        if (!this.isWatched(file.path)) {
+            this.debug(`Skipping ${file.name} - not in a watched location`);
+            return;
+        }
+        const move = this.planMove(file, await this.app.vault.read(file));
+        if (!move) {
+            return;
+        }
+        const problem = await this.moveNote(move);
+        const problemKey = `${move.fromPath} -> ${move.toPath}`;
+        if (!problem) {
+            this.reportedProblems.delete(problemKey);
+            if (this.settings.showMoveToast) {
+                new obsidian_1.Notice(`Moved: ${file.name} -> ${move.toFolder}`);
+            }
+        }
+        else if (!this.reportedProblems.has(problemKey)) {
+            // Notes save every few seconds while typing, so report each problem only once.
+            this.reportedProblems.add(problemKey);
+            new obsidian_1.Notice(`Couldn't move ${file.name}: ${problem}`, 10000);
+        }
+    }
+    /** Moves a note. Returns null on success, or the reason it stayed where it was. */
+    async moveNote(move) {
+        if (move.file.path !== move.fromPath) {
+            return "it was moved or renamed in the meantime.";
+        }
+        if (this.app.vault.getAbstractFileByPath(move.toPath)) {
+            return `${move.toFolder} already has a note with that name.`;
+        }
+        try {
+            if (move.toFolder !== "/" && !this.app.vault.getAbstractFileByPath(move.toFolder)) {
+                await this.app.vault.adapter.mkdir(move.toFolder);
+            }
+            await this.app.fileManager.renameFile(move.file, move.toPath);
+            return null;
+        }
+        catch (error) {
+            return error instanceof Error ? error.message : String(error);
+        }
+    }
+    async previewExistingNotes() {
+        const moves = [];
+        const blocked = [];
+        const claimed = new Set();
+        for (const file of this.app.vault.getMarkdownFiles()) {
+            if (!this.isWatched(file.path)) {
+                continue;
+            }
+            const move = this.planMove(file, await this.app.vault.cachedRead(file), false);
+            if (!move) {
+                continue;
+            }
+            if (claimed.has(move.toPath) || this.app.vault.getAbstractFileByPath(move.toPath)) {
+                blocked.push(move);
+            }
+            else {
+                claimed.add(move.toPath);
+                moves.push(move);
+            }
+        }
+        if (moves.length === 0 && blocked.length === 0) {
+            new obsidian_1.Notice("No notes to move. Everything in your watched folders is already in place.");
+            return;
+        }
+        new SortPreviewModal(this.app, this, moves, blocked).open();
+    }
+    async moveAll(moves) {
+        let moved = 0;
+        for (const move of moves) {
+            const problem = await this.moveNote(move);
+            if (problem) {
+                new obsidian_1.Notice(`Couldn't move ${move.file.name}: ${problem}`, 10000);
+            }
+            else {
+                moved++;
+            }
+        }
+        new obsidian_1.Notice(`Moved ${countNotes(moved)}.`);
     }
     async loadSettings() {
         const data = await this.loadData();
@@ -134,6 +243,53 @@ class AutoMoveOnPropertyPlugin extends obsidian_1.Plugin {
     }
     async saveSettings() {
         await this.saveData(this.settings);
+    }
+}
+function countNotes(count) {
+    return count === 1 ? "1 note" : `${count} notes`;
+}
+class SortPreviewModal extends obsidian_1.Modal {
+    constructor(app, plugin, moves, blocked) {
+        super(app);
+        this.plugin = plugin;
+        this.moves = moves;
+        this.blocked = blocked;
+    }
+    onOpen() {
+        this.titleEl.setText("Sort existing notes");
+        if (this.moves.length > 0) {
+            this.contentEl.createEl("p", { text: `${countNotes(this.moves.length)} will move:` });
+            this.renderList(this.moves);
+        }
+        if (this.blocked.length > 0) {
+            this.contentEl.createEl("p", {
+                text: `${countNotes(this.blocked.length)} will stay put, because another note with the same name is in the way:`,
+            });
+            this.renderList(this.blocked);
+        }
+        const buttons = new obsidian_1.Setting(this.contentEl);
+        buttons.addButton((button) => button
+            .setButtonText(this.moves.length > 0 ? "Cancel" : "Close")
+            .onClick(() => this.close()));
+        if (this.moves.length > 0) {
+            buttons.addButton((button) => button
+                .setButtonText(`Move ${countNotes(this.moves.length)}`)
+                .setCta()
+                .onClick(() => {
+                this.close();
+                void this.plugin.moveAll(this.moves);
+            }));
+        }
+    }
+    onClose() {
+        this.contentEl.empty();
+    }
+    renderList(moves) {
+        const list = this.contentEl.createEl("ul");
+        list.setCssStyles({ maxHeight: "35vh", overflowY: "auto", overflowWrap: "anywhere" });
+        for (const move of moves) {
+            list.createEl("li", { text: `${move.fromPath} \u2192 ${move.toFolder}` });
+        }
     }
 }
 class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
@@ -212,7 +368,7 @@ class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
                     !rule.folder.toLowerCase().includes(term)) {
                     return;
                 }
-                new obsidian_1.Setting(rulesContainer)
+                const ruleSetting = new obsidian_1.Setting(rulesContainer)
                     .setName("Rule")
                     .addText((text) => text
                     .setPlaceholder("Property")
@@ -244,6 +400,8 @@ class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
                         renderRules(filterInput.value);
                     });
                 });
+                // Let the three fields wrap on narrow phone screens.
+                ruleSetting.controlEl.setCssStyles({ flexWrap: "wrap" });
             });
         };
         addBtn.onclick = async () => {
@@ -255,8 +413,5 @@ class AutoMoveSettingTab extends obsidian_1.PluginSettingTab {
         filterInput.addEventListener("input", () => renderRules(filterInput.value));
         renderRules("");
     }
-}
-function escapeRegex(value) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 module.exports = AutoMoveOnPropertyPlugin;
